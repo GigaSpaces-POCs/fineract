@@ -160,6 +160,91 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 Only event types enabled in `m_external_event_configuration` are produced;
 all of them ship disabled (see Troubleshooting).
 
+## TLS certificate clients can verify
+
+The image bundles the stock Mifos keystore: `CN=localhost`, no subject
+alternative name, expired 2024-05-06. Clients that keep certificate
+verification on cannot connect to it. The dev instance `zaphira-fineract`
+(10.129.41.255) therefore serves a certificate issued by a small private CA
+instead (since 2026-12-20).
+
+**How it is wired.** `docker-compose.override.yml` loads
+`config/docker/tls/fineract-tls.env` if it exists and mounts
+`config/docker/tls/` at `/etc/fineract/tls`. The env file points
+`FINERACT_SERVER_SSL_KEY_STORE` at `fineract.p12` there and holds the keystore
+password. Git ignores the directory. Without the env file, Fineract uses the
+bundled keystore as before, so other checkouts are unaffected.
+
+**What is where.**
+
+| Item | Where | Notes |
+| --- | --- | --- |
+| CA certificate (public) | `config/docker/tls-dev-ca/fineract-dev-ca.crt` | "Zaphira Fineract Dev CA", valid until 2036-12-17, SHA-256 fingerprint `6C:C7:D6:70:05:95:E6:1B:FD:52:A7:D4:9F:AA:A0:C1:F6:E3:3C:2F:BF:59:E6:BB:1C:FA:C8:43:87:82:EE:CC`. Clients trust this file. The Zaphira repository (Yoram Weinreb) has a copy. |
+| CA private key `ca.key` | the CA directory on the project owner's Mac (`local-notes/tls/`) | Never on the Fineract host, never in git. Not backed up, by choice: if it is lost, replace the CA (below). |
+| Server keystore | `config/docker/tls/` on the Fineract host | Certificate valid until **2028-12-19** for `10.129.41.255`, `ip-10-129-41-255.ec2.internal`, `zaphira-fineract`, `fineract-server`, `localhost`, `127.0.0.1`. |
+| Scripts | `config/docker/tls-dev-ca/make-certs.sh` (where the CA is), `install-cert.sh` (on the Fineract host) | Each prints its usage when run without arguments. |
+
+The CA can sign only for `10.0.0.0/8`, `127.0.0.0/8`, `localhost`,
+`*.ec2.internal`, `zaphira-fineract` and `fineract-server`. A client that
+trusts it is therefore not exposed for any other site, even if `ca.key` leaks.
+
+**Clients.** Trust `fineract-dev-ca.crt` and keep verification on:
+
+```bash
+curl --cacert config/docker/tls-dev-ca/fineract-dev-ca.crt \
+  -u mifos:password -H 'Fineract-Platform-TenantId: default' \
+  https://10.129.41.255:8443/fineract-provider/api/v1/offices
+```
+
+In Python use `ssl.create_default_context(cafile=...)` or
+`REQUESTS_CA_BUNDLE`; in Node use `NODE_EXTRA_CA_CERTS`. Browsers warn unless
+the CA is imported.
+
+### Renew the server certificate, or issue one for a new IP
+
+Do this before 2028-12-19, or when the host's private IP changes (for example,
+a restore to a new instance). The CA stays the same, so **clients need
+nothing**: the `fineract-dev-ca.crt` they already have keeps working.
+
+```bash
+# where the CA is (CA_DIR holds ca.key and ca.crt)
+config/docker/tls-dev-ca/make-certs.sh server CA_DIR 10.129.41.255
+ssh fineract 'mkdir -p -m 700 ~/tls-stage'
+scp CA_DIR/fineract.p12 CA_DIR/fineract-tls.env fineract:tls-stage/
+
+# on the Fineract host, in the checkout
+config/docker/tls-dev-ca/install-cert.sh check ~/tls-stage     # changes nothing
+config/docker/tls-dev-ca/install-cert.sh install ~/tls-stage   # ~100 s without the API
+rm -r ~/tls-stage
+```
+
+`install` copies the keystore so the container user (uid 1000 by default; the
+host user may differ) can read it, recreates `fineract`, waits until it is
+healthy, and checks the API by IP and by `localhost` with verification on.
+`install-cert.sh verify` repeats that check at any time.
+
+### Replace the CA (if `ca.key` is lost or exposed)
+
+A new CA has a different key, so certificates it signs do not chain to the old
+`fineract-dev-ca.crt`. Every client must swap in the new file.
+
+1. Create the CA and a server certificate in a new directory outside git:
+   `make-certs.sh ca NEW_DIR`, then `make-certs.sh server NEW_DIR 10.129.41.255`.
+2. Copy `fineract.p12`, `fineract-tls.env` **and `ca.crt`** to `~/tls-stage` on
+   the host and run `install-cert.sh install ~/tls-stage`. With `ca.crt` in the
+   stage directory, the checks use the new CA.
+3. Replace `config/docker/tls-dev-ca/fineract-dev-ca.crt` with the new `ca.crt`
+   in a pull request, and update the dates and fingerprint in this section.
+4. Send the new `ca.crt` to everyone who trusts the old one (the Zaphira
+   repository). Until they swap it in, their verification fails.
+
+### Go back to the bundled certificate
+
+```bash
+rm config/docker/tls/fineract-tls.env
+docker compose up -d --no-deps --force-recreate fineract
+```
+
 ## Troubleshooting
 
 **`Dependency requires at least JVM runtime version 21. This build uses a Java 17 JVM.`**

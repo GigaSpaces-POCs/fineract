@@ -308,6 +308,8 @@ allprojects  {
             '**/org.springframework.boot.autoconfigure.AutoConfiguration.imports',
             '**/*.json',
             '**/*.json.template',
+            // PEM certificates cannot carry a license header
+            '**/*.crt',
             '**/*.txt',
             '**/*.log',
             '**/fineractdev-eclipse-preferences.epf',
