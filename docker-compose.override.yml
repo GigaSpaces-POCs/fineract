@@ -140,9 +140,19 @@ services:
     depends_on:
       kafka:
         condition: service_started
+    # The keystore bundled in the image holds the stock Mifos certificate
+    # (CN=localhost, no subject alternative name, expired 2024-05-06), which no
+    # client can verify. config/docker/tls/ holds a keystore issued by a private
+    # dev CA instead, and fineract-tls.env points Fineract at it and carries its
+    # password. Neither is in git. When fineract-tls.env is absent the bundled
+    # keystore is used, as before.
     env_file:
       - ./config/docker/env/tracing.env
       - ./config/docker/env/prometheus.env
+      - path: ./config/docker/tls/fineract-tls.env
+        required: false
+    volumes:
+      - ./config/docker/tls:/etc/fineract/tls:ro
     # Only the external business-events producer is enabled here (not
     # FINERACT_REMOTE_JOB_MESSAGE_HANDLER_KAFKA_ENABLED from kafka-client.env) since
     # that feature assumes a manager/worker topology (see

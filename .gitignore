@@ -38,3 +38,6 @@ gradleExp/
 
 # Local Compose interpolation values (e.g. FINERACT_USER/FINERACT_GROUP); host-specific
 .env
+
+# TLS keystore and its password for the Fineract API (see docker-compose.override.yml); host-specific
+/config/docker/tls/
